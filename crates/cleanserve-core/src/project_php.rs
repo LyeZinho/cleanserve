@@ -1,10 +1,10 @@
 //! Project-local PHP: resolve/validate the runtime (shared under ~/.cleanserve/runtimes/)
 //! and generate the per-project `.cleanserve/php.ini`.
 
-use crate::php_manager::find_php_binary;
+use crate::php_manager::{find_php_binary, PhpManager};
 use crate::php_runtime::{
     baseline_error_message, meets_dev_baseline, missing_modules, resolve_with_fallback,
-    shared_runtimes_dir, DEV_BASELINE_MODULES,
+    runtime_version, shared_runtimes_dir, DEV_BASELINE_MODULES,
 };
 use crate::{CleanServeError, EngineConfig, FrameworkInfo, PhpDownloader, Result, VersionManifest};
 use std::path::{Path, PathBuf};
@@ -21,10 +21,22 @@ pub async fn ensure_project_php(project_root: &Path, version: &str) -> Result<Pa
     Ok(validated)
 }
 
-/// A PHP binary chosen for running the project, plus any dev-baseline modules it lacks.
+/// The PHP binary chosen for running the project, its real version, plus any dev-baseline
+/// modules it lacks.
 pub struct DevPhp {
     pub path: PathBuf,
+    pub version: String,
     pub missing_modules: Vec<String>,
+}
+
+/// The installed PHP that runs the project for a `version` query, or `None` if none is installed.
+///
+/// Every command (`php`, `composer`, `up`, `doctor`) must pick its PHP through here, so the CLI,
+/// Composer and the server cannot end up on different runtimes.
+pub fn find_dev_php(manager: &PhpManager, version: &str) -> Option<DevPhp> {
+    manager
+        .get_path(version)
+        .map(|path| resolve_dev_php(&path, version))
 }
 
 /// Prefer a complete runtime (`~/.cleanserve/bin/php-X.Y`) over a minimal build, but unlike
@@ -34,7 +46,11 @@ pub fn resolve_dev_php(path: &Path, version: &str) -> DevPhp {
     let resolved = minor_from_path_or_version(path, version);
     let chosen = resolve_with_fallback(path.to_path_buf(), version, &resolved);
     let missing = missing_modules(&chosen, DEV_BASELINE_MODULES);
-    DevPhp { path: chosen, missing_modules: missing }
+    DevPhp {
+        version: runtime_version(&chosen).unwrap_or_else(|| version.to_string()),
+        path: chosen,
+        missing_modules: missing,
+    }
 }
 
 pub fn validate_project_php(path: &Path, version: &str) -> Result<PathBuf> {

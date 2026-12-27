@@ -1,5 +1,5 @@
 use anyhow::Context;
-use cleanserve_core::{PhpDownloader, PhpManager};
+use cleanserve_core::{find_dev_php, PhpDownloader, PhpManager};
 use std::path::Path;
 
 pub async fn run(version: String) -> anyhow::Result<()> {
@@ -30,8 +30,9 @@ pub async fn run(version: String) -> anyhow::Result<()> {
 
     let resolved = PhpManager::new()
         .ok()
-        .and_then(|m| m.resolve_installed_version(&version))
-        .unwrap_or(version.clone());
+        .and_then(|m| find_dev_php(&m, &version))
+        .map(|php| php.version)
+        .unwrap_or_else(|| version.clone());
 
     if resolved != version {
         println!("✓ Switched to PHP {} ({})", version, resolved);

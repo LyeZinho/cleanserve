@@ -50,7 +50,8 @@ pub use static_blacklist::StaticBlacklist;
 pub use path_traversal::PathTraversal;
 pub use slowloris::SlowlorisProtection;
 pub use project_php::{
-    ensure_project_php, project_php_dir, resolve_dev_php, validate_project_php, DevPhp,
+    ensure_project_php, find_dev_php, project_php_dir, resolve_dev_php, validate_project_php,
+    DevPhp,
 };
 pub use project_layout::ProjectLayout;
 pub use dev_router::{ensure_dev_router, cleanserve_router_path};
