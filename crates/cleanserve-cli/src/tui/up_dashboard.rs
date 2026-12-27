@@ -38,6 +38,8 @@ pub struct UpDashboardState {
     pub php_version: String,
     pub document_root: String,
     pub url: String,
+    /// Shown under the URL when `up` had to move away from the requested port.
+    pub port_notice: Option<String>,
     pub framework: String,
     pub hot_reload: bool,
     pub telemetry: Arc<RuntimeTelemetry>,
@@ -380,7 +382,7 @@ fn request_line(e: &RequestEntry, width: usize, selected: bool) -> Line<'static>
 fn draw(frame: &mut ratatui::Frame, app: &mut AppUi, state: &UpDashboardState) {
     let area = frame.area().inner(Margin { horizontal: 2, vertical: 1 });
     let tls_failures = state.telemetry.tls_handshake_failures();
-    let info_height = if tls_failures > 0 { 3 } else { 2 };
+    let info_height = 2 + u16::from(state.port_notice.is_some()) + u16::from(tls_failures > 0);
     let logs_height = if app.show_logs { LOGS_HEIGHT.min(area.height / 3) } else { 0 };
 
     let rows = Layout::default()
@@ -442,6 +444,12 @@ fn draw_info(frame: &mut ratatui::Frame, area: Rect, state: &UpDashboardState, t
         ]),
         Line::from(Span::styled(format!("   {}", details.join(" · ")), Style::default().fg(DIM))),
     ];
+    if let Some(notice) = &state.port_notice {
+        lines.push(Line::from(Span::styled(
+            format!("   ⚠ {notice}"),
+            Style::default().fg(Color::Yellow),
+        )));
+    }
     if tls_failures > 0 {
         lines.push(Line::from(Span::styled(
             format!(
@@ -595,6 +603,7 @@ mod tests {
             php_version: "8.4".into(),
             document_root: "public/".into(),
             url: "https://localhost:8080".into(),
+            port_notice: None,
             framework: "Unknown".into(),
             hot_reload: true,
             telemetry: Arc::new(RuntimeTelemetry::new()),
@@ -673,6 +682,16 @@ mod tests {
         assert!(screen.contains("Logs"), "{screen}");
         assert!(screen.contains("Hot reload enabled"), "{screen}");
         assert!(screen.contains("hide logs"), "{screen}");
+    }
+
+    #[test]
+    fn port_change_is_visible_without_opening_the_logs() {
+        let mut st = state();
+        st.port_notice =
+            Some("Port 8080 is in use, using 8082 instead (choose another with --port)".into());
+        let screen = render(&mut AppUi::new(), &st, 100, 20);
+        assert!(screen.contains("Port 8080 is in use, using 8082 instead"), "{screen}");
+        assert!(screen.contains("--port"), "{screen}");
     }
 
     #[test]

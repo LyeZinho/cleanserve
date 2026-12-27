@@ -50,11 +50,14 @@ pub async fn run(port: Option<u16>, no_tui: bool, http_only: bool) -> anyhow::Re
 
     let telemetry = Arc::new(RuntimeTelemetry::new());
     telemetry.push_log("Starting CleanServe...");
-    if server_port != preferred_port {
-        telemetry.push_log(format!(
-            "Port {} is in use, using {} instead",
+    let port_notice = (server_port != preferred_port).then(|| {
+        format!(
+            "Port {} is in use, using {} instead (choose another with --port)",
             preferred_port, server_port
-        ));
+        )
+    });
+    if let Some(notice) = &port_notice {
+        telemetry.push_log(notice.clone());
     }
 
     let layout = ProjectLayout::detect(&project_root);
@@ -249,6 +252,7 @@ pub async fn run(port: Option<u16>, no_tui: bool, http_only: bool) -> anyhow::Re
             php_version: resolved_version,
             document_root: root.clone(),
             url,
+            port_notice,
             framework: layout.framework.to_string(),
             hot_reload,
             telemetry: telemetry.clone(),

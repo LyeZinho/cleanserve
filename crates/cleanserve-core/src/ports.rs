@@ -1,8 +1,21 @@
-use std::net::TcpListener;
+use std::io::ErrorKind;
+use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
 
-/// Returns true if `127.0.0.1:port` can be bound (port is free).
+/// Returns true if `port` is free on both loopback addresses of `localhost`.
+///
+/// Browsers may try `::1` before `127.0.0.1`, so a process listening only on `[::1]:port`
+/// would receive the requests meant for a server bound to `127.0.0.1:port`.
 pub fn is_port_available(port: u16) -> bool {
-    TcpListener::bind(("127.0.0.1", port)).is_ok()
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() && !is_taken_on_ipv6(port)
+}
+
+/// Other bind errors mean there is no IPv6 loopback, so nothing can be reached through it.
+fn is_taken_on_ipv6(port: u16) -> bool {
+    matches!(
+        TcpListener::bind((Ipv6Addr::LOCALHOST, port)),
+        // Windows reports exclusively held ports as "permission denied".
+        Err(e) if matches!(e.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied)
+    )
 }
 
 /// First free port in `[preferred, preferred + max_attempts)`.
@@ -51,5 +64,35 @@ mod tests {
         assert_ne!(main, 18080);
         assert_eq!(hmr, main + 1);
         drop(blocker);
+    }
+
+    /// A port taken on `[::1]` only; `None` when the machine has no IPv6 loopback.
+    fn occupy_ipv6_only() -> Option<(TcpListener, u16)> {
+        TcpListener::bind("[::1]:0").ok()?;
+        (0..50).find_map(|_| {
+            let blocker = TcpListener::bind("[::1]:0").ok()?;
+            let port = blocker.local_addr().ok()?.port();
+            TcpListener::bind(("127.0.0.1", port)).ok()?;
+            Some((blocker, port))
+        })
+    }
+
+    #[test]
+    fn port_taken_only_on_ipv6_localhost_is_not_available() {
+        let Some((_blocker, busy)) = occupy_ipv6_only() else {
+            return;
+        };
+        assert!(!is_port_available(busy));
+        assert_ne!(find_available_port(busy, 16), Some(busy));
+    }
+
+    #[test]
+    fn find_server_ports_skips_hmr_port_taken_on_ipv6_localhost() {
+        let Some((_blocker, busy)) = occupy_ipv6_only() else {
+            return;
+        };
+        let (main, hmr) = find_server_ports(busy - 1, true).expect("should find alternate ports");
+        assert_ne!(main, busy);
+        assert_ne!(hmr, busy);
     }
 }
