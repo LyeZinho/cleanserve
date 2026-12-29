@@ -22,14 +22,16 @@ pub fn read_pid(project_root: &Path) -> Option<u32> {
 pub fn is_cleanserve_process(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        Command::new("ps")
-            .args(["-p", &pid.to_string(), "-o", "comm="])
-            .stderr(Stdio::null())
-            .output()
-            .map(|o| {
-                o.status.success() && String::from_utf8_lossy(&o.stdout).contains("cleanserve")
-            })
-            .unwrap_or(false)
+        // The executable first: run through the `cs` alias, the process carries the link's name.
+        runs_cleanserve_binary(pid)
+            || Command::new("ps")
+                .args(["-p", &pid.to_string(), "-o", "comm="])
+                .stderr(Stdio::null())
+                .output()
+                .map(|o| {
+                    o.status.success() && String::from_utf8_lossy(&o.stdout).contains("cleanserve")
+                })
+                .unwrap_or(false)
     }
     #[cfg(windows)]
     {
@@ -40,6 +42,28 @@ pub fn is_cleanserve_process(pid: u32) -> bool {
             .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains("cleanserve"))
             .unwrap_or(false)
     }
+}
+
+/// True when the executable behind `pid`, with links resolved, is cleanserve.
+#[cfg(unix)]
+fn runs_cleanserve_binary(pid: u32) -> bool {
+    let executable = std::fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()
+        .or_else(|| {
+            // No /proc (macOS): the first `txt` file lsof lists is the executable.
+            let output = Command::new("lsof")
+                .args(["-a", "-p", &pid.to_string(), "-d", "txt", "-Fn"])
+                .stderr(Stdio::null())
+                .output()
+                .ok()?;
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .find_map(|line| line.strip_prefix('n').map(PathBuf::from))
+        });
+    executable
+        .as_deref()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name.to_string_lossy().contains("cleanserve"))
 }
 
 fn signal(pid: u32, force: bool) -> std::io::Result<()> {
@@ -152,6 +176,46 @@ mod tests {
     fn unrelated_process_is_not_cleanserve() {
         // The test binary is named `cleanserve-<hash>`, so use a PID that cannot exist.
         assert!(!is_cleanserve_process(u32::MAX));
+    }
+
+    /// Run `target` through a `cs` link, as the alias made by install.sh does, and check it.
+    #[cfg(unix)]
+    fn detected_when_run_as_cs(target: &Path, args: &[&str]) -> bool {
+        let dir = tempfile_dir();
+        let link = dir.join("cs");
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let mut child = Command::new(&link)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let detected = is_cleanserve_process(child.id());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        detected
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn server_started_through_cs_alias_is_cleanserve() {
+        // The test binary stands in for `cleanserve`; `wait_on_stdin` keeps it running.
+        let binary = std::env::current_exe().unwrap();
+        let args = ["wait_on_stdin", "--ignored", "--nocapture"];
+        assert!(detected_when_run_as_cs(&binary, &args));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn another_program_named_cs_is_not_cleanserve() {
+        assert!(!detected_when_run_as_cs(Path::new("/bin/sleep"), &["30"]));
+    }
+
+    #[test]
+    #[ignore = "helper process for the `cs` alias test"]
+    fn wait_on_stdin() {
+        let _ = std::io::stdin().read_line(&mut String::new());
     }
 
     fn tempfile_dir() -> PathBuf {
