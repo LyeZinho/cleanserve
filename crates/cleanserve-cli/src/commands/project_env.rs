@@ -1,10 +1,34 @@
 use anyhow::Context;
 use cleanserve_core::{
-    prepare_project_php_ini, CleanServeConfig, FrameworkInfo, PhpManager,
+    find_dev_php, prepare_project_php_ini, resolve_dev_php, CleanServeConfig, DevPhp,
+    FrameworkInfo, PhpDownloader, PhpManager,
 };
 use std::path::{Path, PathBuf};
 
 use super::init::html_pages;
+
+/// PHP version used when neither `--php` nor `cleanserve.json` says otherwise.
+pub const DEFAULT_PHP: &str = "8.4";
+
+/// The project's PHP for `version`, downloading it first when nothing matching is installed.
+pub async fn ensure_dev_php(version: &str) -> anyhow::Result<DevPhp> {
+    let manager = PhpManager::new().context("Failed to init PHP manager")?;
+    if let Some(php) = find_dev_php(&manager, version) {
+        return Ok(php);
+    }
+
+    println!("📦 PHP {} not found locally. Downloading...", version);
+    let path = PhpDownloader::global()
+        .context("Failed to initialize PHP downloader")?
+        .ensure(version)
+        .await
+        .with_context(|| {
+            format!(
+                "PHP {version} is not available. Run 'cleanserve update --php {version}' first."
+            )
+        })?;
+    Ok(resolve_dev_php(&path, version))
+}
 
 /// Resolve `server.root` under the project and create a default `public/` tree when missing.
 pub fn ensure_document_root(
@@ -43,7 +67,7 @@ pub fn ensure_document_root(
 }
 
 /// Regenerate `.cleanserve/php.ini` when `cleanserve.json` exists.
-pub fn project_php_ini(php_binary: &Path) -> Option<PathBuf> {
+pub fn project_php_ini(php_binary: &Path, php_version: &str) -> Option<PathBuf> {
     let config_path = Path::new("cleanserve.json");
     if !config_path.exists() {
         return None;
@@ -52,15 +76,10 @@ pub fn project_php_ini(php_binary: &Path) -> Option<PathBuf> {
     let config = CleanServeConfig::load(config_path).ok()?;
     let project_root = std::env::current_dir().ok()?;
     let framework = FrameworkInfo::detect(&project_root);
-    let resolved = PhpManager::new()
-        .ok()
-        .and_then(|m| m.resolve_installed_version(&config.engine.php))
-        .unwrap_or_else(|| config.engine.php.clone());
-
     prepare_project_php_ini(
         &project_root,
         php_binary,
-        &resolved,
+        php_version,
         &config.engine,
         &framework,
     )

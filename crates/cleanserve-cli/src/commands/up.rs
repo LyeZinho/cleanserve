@@ -1,13 +1,13 @@
 use anyhow::Context;
 use cleanserve_core::{
-    ensure_writable_dirs, find_server_ports, prepare_project_php_ini, resolve_dev_php, Framework,
-    FrameworkInfo, PhpDownloader, PhpManager, PhpWorker, ProjectLayout, RuntimeTelemetry,
+    ensure_writable_dirs, find_server_ports, prepare_project_php_ini, Framework,
+    FrameworkInfo, PhpWorker, ProjectLayout, RuntimeTelemetry,
     SslManager,
 };
 use cleanserve_proxy::{ProxyServer, HmrEvent, HmrState};
 use cleanserve_watcher::{FileWatcher, FileEvent};
 
-use super::project_env::ensure_document_root;
+use super::project_env::{ensure_dev_php, ensure_document_root};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -50,11 +50,14 @@ pub async fn run(port: Option<u16>, no_tui: bool, http_only: bool) -> anyhow::Re
 
     let telemetry = Arc::new(RuntimeTelemetry::new());
     telemetry.push_log("Starting CleanServe...");
-    if server_port != preferred_port {
-        telemetry.push_log(format!(
-            "Port {} is in use, using {} instead",
+    let port_notice = (server_port != preferred_port).then(|| {
+        format!(
+            "Port {} is in use, using {} instead (choose another with --port)",
             preferred_port, server_port
-        ));
+        )
+    });
+    if let Some(notice) = &port_notice {
+        telemetry.push_log(notice.clone());
     }
 
     let layout = ProjectLayout::detect(&project_root);
@@ -79,24 +82,10 @@ pub async fn run(port: Option<u16>, no_tui: bool, http_only: bool) -> anyhow::Re
 
     // ---- PHP -------------------------------------------------------------------------------
 
-    let manager = PhpManager::new().context("Failed to init PHP manager")?;
-    let managed_php = if let Some(path) = manager.get_path(&php_version) {
-        info!("Using PHP: {}", path.display());
-        path
-    } else {
-        println!("📦 Downloading PHP {}...", php_version);
-        PhpDownloader::global()
-            .context("Failed to initialize PHP downloader")?
-            .ensure(&php_version)
-            .await
-            .context("Failed to download PHP")?
-    };
-    let resolved_version = manager
-        .resolve_installed_version(&php_version)
-        .unwrap_or_else(|| php_version.clone());
-
-    let dev_php = resolve_dev_php(&managed_php, &php_version);
+    let dev_php = ensure_dev_php(&php_version).await?;
+    let resolved_version = dev_php.version;
     let php_path = dev_php.path;
+    info!("Using PHP {}: {}", resolved_version, php_path.display());
     if !dev_php.missing_modules.is_empty() {
         telemetry.push_log(format!(
             "This PHP build lacks: {}. Frameworks that need them (Yii, Laravel, ...) will answer HTTP 500. See `cleanserve doctor`.",
@@ -263,6 +252,7 @@ pub async fn run(port: Option<u16>, no_tui: bool, http_only: bool) -> anyhow::Re
             php_version: resolved_version,
             document_root: root.clone(),
             url,
+            port_notice,
             framework: layout.framework.to_string(),
             hot_reload,
             telemetry: telemetry.clone(),

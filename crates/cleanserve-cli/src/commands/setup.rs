@@ -1,6 +1,7 @@
+use crate::commands::composer::{resolve_php_for_composer, ComposerPhp};
+use crate::commands::project_env::DEFAULT_PHP;
 use anyhow::Context;
-use cleanserve_core::php_runtime::{missing_modules, DEV_BASELINE_MODULES};
-use cleanserve_core::{docker_available, validate_project_php, ComposerTool, PhpManager};
+use cleanserve_core::{docker_available, find_dev_php, CleanServeConfig, ComposerTool, PhpManager};
 use std::process::Command;
 
 /// Embedded at compile time: a released binary has no `scripts/` directory next to it.
@@ -11,37 +12,59 @@ pub fn run() -> anyhow::Result<()> {
     println!("CleanServe doctor\n");
     println!("✓ cleanserve {}", env!("CARGO_PKG_VERSION"));
 
-    let mut usable_php = None;
-    let manager = PhpManager::new().ok();
-    let versions = manager.as_ref().map(|m| m.list_installed()).unwrap_or_default();
-    match (manager.as_ref(), versions.last()) {
-        (Some(manager), Some(v)) => match manager.get_path(v) {
-            None => println!("✗ PHP {}: binary not found", v),
-            // Same resolution `cleanserve up` uses, including the full-runtime fallback.
-            Some(exe) => match validate_project_php(&exe, v) {
-                Ok(path) => {
-                    println!("✓ PHP {} ({})", v, path.display());
-                    usable_php = Some(path);
-                }
-                Err(_) => {
-                    let missing = missing_modules(&exe, DEV_BASELINE_MODULES);
-                    println!("✗ PHP {} is a minimal build: missing {}", v, missing.join(", "));
-                    println!(
-                        "  Place a full runtime in ~/.cleanserve/bin/php-{}/ (or rebuild the runtime with these extensions).",
-                        v.split('.').take(2).collect::<Vec<_>>().join(".")
-                    );
-                }
-            },
-        },
-        _ => println!("• PHP: none installed yet (downloaded automatically on `cleanserve up`, or run `cleanserve update --version 8.4`)"),
+    let manager = PhpManager::new().context("Failed to init PHP manager")?;
+    // The version the other commands would ask for here.
+    let query = CleanServeConfig::load("cleanserve.json")
+        .ok()
+        .map(|c| c.engine.php)
+        .or_else(|| {
+            manager
+                .is_installed(DEFAULT_PHP)
+                .then(|| DEFAULT_PHP.to_string())
+        })
+        .or_else(|| manager.list_installed().pop());
+    let php = query.as_deref().and_then(|q| find_dev_php(&manager, q));
+    match (&php, &query) {
+        (Some(php), _) if php.missing_modules.is_empty() => {
+            println!("✓ PHP {} ({})", php.version, php.path.display());
+        }
+        (Some(php), _) => {
+            println!(
+                "✗ PHP {} is a minimal build: missing {}",
+                php.version,
+                php.missing_modules.join(", ")
+            );
+            println!(
+                "  Place a full runtime in ~/.cleanserve/bin/php-{}/ (or rebuild the runtime with these extensions).",
+                php.version.split('.').take(2).collect::<Vec<_>>().join(".")
+            );
+        }
+        (None, Some(q)) => println!(
+            "• PHP {} is not installed (downloaded on `cleanserve up`, or run `cleanserve update --php {}`)",
+            q, q
+        ),
+        (None, None) => println!("• PHP: none installed yet (downloaded automatically on `cleanserve up`, or run `cleanserve update --php 8.4`)"),
     }
 
-    match usable_php.as_deref().and_then(ComposerTool::detect_backend) {
-        Some(backend) => println!("✓ Composer: {}", backend.describe()),
-        None if usable_php.is_some() => println!(
-            "✗ Composer unavailable (PHP has no phar, no `composer` on PATH, Docker not running)"
-        ),
-        None => println!("• Composer: checked once a usable PHP is available"),
+    match &php {
+        None => println!("• Composer: checked once PHP is installed"),
+        Some(php) => match resolve_php_for_composer(&php.path) {
+            Some(ComposerPhp::Project) => println!("✓ Composer: composer.phar with the project PHP"),
+            Some(ComposerPhp::Other { path, source }) => println!(
+                "• Composer: composer.phar with {} {} (not the project PHP)",
+                source,
+                path.display()
+            ),
+            None => match ComposerTool::detect_external_backend() {
+                Some(backend) => println!(
+                    "• Composer: {} (not the project PHP)",
+                    backend.describe()
+                ),
+                None => println!(
+                    "✗ Composer unavailable (PHP lacks its extensions, no `composer` on PATH, Docker not running)"
+                ),
+            },
+        },
     }
 
     if docker_available() {

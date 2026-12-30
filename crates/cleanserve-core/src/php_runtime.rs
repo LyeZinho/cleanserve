@@ -5,8 +5,19 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tracing::{info, warn};
 
-/// Modules required for typical web apps (Yii, Laravel, Symfony, …).
-pub const DEV_BASELINE_MODULES: &[&str] = &["session", "phar", "mbstring", "openssl"];
+/// Modules required for typical web apps (Yii, Laravel, Symfony, …) and for Composer itself:
+/// a runtime that passes this check can serve, run the CLI and run Composer.
+pub const DEV_BASELINE_MODULES: &[&str] = &[
+    "ctype",
+    "filter",
+    "hash",
+    "json",
+    "mbstring",
+    "openssl",
+    "phar",
+    "session",
+    "tokenizer",
+];
 
 /// Shared directory for downloaded PHP runtimes (`~/.cleanserve/php`, or `$CLEANSERVE_HOME/php`).
 /// Same location `PhpManager`/`PhpDownloader::global()` use, so every command agrees.
@@ -19,6 +30,20 @@ pub fn shared_runtimes_dir() -> Result<PathBuf> {
 /// Directory of older, manually installed full runtimes (`~/.cleanserve/bin`).
 pub fn legacy_global_bin_dir() -> Result<PathBuf> {
     Ok(crate::php_manager::cleanserve_home()?.join("bin"))
+}
+
+/// `PHP_VERSION` as reported by the binary itself. Install directory names are not reliable:
+/// a hand-installed `php-8.4/` can hold any 8.4 patch release.
+pub fn runtime_version(php_bin: &Path) -> Option<String> {
+    let output = Command::new(php_bin)
+        .args(["-n", "-r", "echo PHP_VERSION;"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    version
+        .starts_with(|c: char| c.is_ascii_digit())
+        .then_some(version)
 }
 
 pub fn list_loaded_modules(php_bin: &Path) -> Vec<String> {
@@ -93,11 +118,11 @@ fn legacy_candidates_for_label(base: &Path, label: &str) -> Vec<PathBuf> {
 
 /// Prefer a PHP binary that satisfies the dev baseline (session, phar, …).
 pub fn resolve_with_fallback(primary: PathBuf, version: &str, resolved: &str) -> PathBuf {
-    if meets_dev_baseline(&primary) {
+    let missing = missing_modules(&primary, DEV_BASELINE_MODULES);
+    if missing.is_empty() {
         return primary;
     }
 
-    let missing = missing_modules(&primary, DEV_BASELINE_MODULES);
     warn!(
         "Project PHP at {} is missing modules: {} — searching for a compatible runtime",
         primary.display(),
